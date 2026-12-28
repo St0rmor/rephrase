@@ -1,0 +1,41 @@
+name: Windows build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and check Rephrase
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'Visual Studio C++ tools are missing' }
+          $script = Join-Path $env:RUNNER_TEMP 'build-rephrase.cmd'
+          @"
+          @echo off
+          call "$installation\Common7\Tools\VsDevCmd.bat" -no_logo -arch=amd64
+          if errorlevel 1 exit /b %errorlevel%
+          cargo test --offline --locked
+          if errorlevel 1 exit /b %errorlevel%
+          cargo run --offline --locked --release -- --check-native
+          exit /b %errorlevel%
+          "@ | Set-Content -LiteralPath $script -Encoding ascii
+          & $script
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rephrase-Windows-x64
+          path: target/release/rephrase.exe
+          if-no-files-found: error
