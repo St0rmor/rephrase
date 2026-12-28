@@ -1,0 +1,12 @@
+# Cargo output and macOS build products
+/target/
+*.app/
+*.dSYM/
+
+# Local macOS metadata
+.DS_Store
+
+# Local environment files
+.env
+.env.*
+!.env.example
