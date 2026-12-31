@@ -4,6 +4,7 @@
 #include <wincred.h>
 #include <winhttp.h>
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 
 #include <algorithm>
 #include <cstring>
