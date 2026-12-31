@@ -3,6 +3,7 @@
 
 extern char *rephrase_request(int provider, int tone, int count, const char *sentence);
 extern void rephrase_free_request(char *request);
+extern const char *rephrase_limit_message(int provider, int status, const char *code, const char *type);
 
 static NSString *const Service = @"com.thewritingapp.rephrase";
 static NSString *const ProviderPreference = @"Provider";
@@ -113,14 +114,22 @@ static NSArray<NSString *> *ReadRewrites(NSData *data, NSInteger provider, NSUIn
     return values;
 }
 
-static NSString *RequestError(NSInteger code, NSError *error, NSString *provider) {
+static NSString *RequestError(NSInteger code, NSError *error, NSInteger index, NSData *data) {
+    NSString *provider = ProviderName(index);
     if (error.code == NSURLErrorTimedOut) return @"The request timed out. Try again.";
     if (error) return [NSString stringWithFormat:@"Couldn’t reach %@. Check your connection and try again.", provider];
+    if (code == 402 || code == 429) {
+        id payload = ParseJSON(data);
+        id detail = [payload isKindOfClass:NSDictionary.class] ? payload[@"error"] : nil;
+        NSDictionary *fields = [detail isKindOfClass:NSDictionary.class] ? detail : nil;
+        NSString *errorCode = [fields[@"code"] isKindOfClass:NSString.class] ? fields[@"code"] : nil;
+        NSString *errorType = [fields[@"type"] isKindOfClass:NSString.class] ? fields[@"type"] : nil;
+        const char *message = rephrase_limit_message((int)index, (int)code, errorCode.UTF8String, errorType.UTF8String);
+        if (message) return [NSString stringWithUTF8String:message];
+    }
     switch (code) {
         case 401:
         case 403: return [NSString stringWithFormat:@"%@ denied access. Check your API key and permissions in Settings.", provider];
-        case 402:
-        case 429: return [NSString stringWithFormat:@"%@ reported a billing or rate limit. Check your API account or try again shortly.", provider];
         default: return [NSString stringWithFormat:@"%@ returned an error (HTTP %ld).", provider, (long)code];
     }
 }
@@ -165,7 +174,8 @@ static NSView *Spacer(void) {
 @property NSPanel *settings;
 @property NSTextView *editor;
 @property NSTextField *placeholder;
-@property NSPopUpButton *tones;
+@property NSLayoutConstraint *editorHeight;
+@property NSSegmentedControl *tones;
 @property NSButton *rewrite;
 @property NSTextField *status;
 @property NSProgressIndicator *progress;
@@ -214,11 +224,11 @@ static NSView *Spacer(void) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"Rephrase";
-    self.window.contentMinSize = NSMakeSize(450, 435);
+    self.window.contentMinSize = NSMakeSize(540, 435);
     self.window.delegate = self;
 
     NSView *root = self.window.contentView;
-    NSTextField *sourceLabel = Label(@"Original sentence", 21, NSFontWeightSemibold);
+    NSTextField *sourceLabel = Label(@"Original", 21, NSFontWeightSemibold);
     NSButton *settingsButton = [NSButton buttonWithTitle:@"Settings…" target:self action:@selector(showSettings:)];
     NSStackView *header = Row(@[sourceLabel, Spacer(), settingsButton], 10);
 
@@ -233,25 +243,27 @@ static NSView *Spacer(void) {
     self.editor.automaticQuoteSubstitutionEnabled = NO;
     self.editor.automaticDashSubstitutionEnabled = NO;
     self.editor.font = [NSFont systemFontOfSize:16];
-    self.editor.textContainerInset = NSMakeSize(10, 12);
+    self.editor.textContainerInset = NSMakeSize(10, 8);
     self.editor.delegate = self;
-    self.editor.accessibilityLabel = @"Original sentence";
+    self.editor.accessibilityLabel = @"Original";
     self.placeholder = Label(@"Type or paste a sentence", 16, NSFontWeightRegular);
     self.placeholder.textColor = NSColor.placeholderTextColor;
     self.placeholder.translatesAutoresizingMaskIntoConstraints = NO;
     [self.placeholder setAccessibilityElement:NO];
     [self.editor addSubview:self.placeholder];
+    self.editorHeight = [input.heightAnchor constraintEqualToConstant:38];
     [NSLayoutConstraint activateConstraints:@[
         [self.placeholder.leadingAnchor constraintEqualToAnchor:self.editor.leadingAnchor constant:15],
-        [self.placeholder.topAnchor constraintEqualToAnchor:self.editor.topAnchor constant:12],
-        [input.heightAnchor constraintEqualToConstant:111],
+        [self.placeholder.topAnchor constraintEqualToAnchor:self.editor.topAnchor constant:8],
+        self.editorHeight,
     ]];
 
-    self.tones = Choices(@[@"Natural", @"Formal / official", @"Casual", @"Academic / essay", @"Concise", @"Friendly"]);
+    self.tones = [NSSegmentedControl segmentedControlWithLabels:@[@"Natural", @"Formal", @"Casual", @"Academic", @"Concise", @"Friendly"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changeTone:)];
     NSInteger savedTone = [NSUserDefaults.standardUserDefaults integerForKey:TonePreference];
-    [self.tones selectItemAtIndex:savedTone >= 0 && savedTone < self.tones.numberOfItems ? savedTone : 0];
-    self.tones.target = self;
-    self.tones.action = @selector(changeTone:);
+    self.tones.selectedSegment = savedTone >= 0 && savedTone < self.tones.segmentCount ? savedTone : 0;
+    [self.tones setToolTip:@"Formal or official writing" forSegment:1];
+    [self.tones setToolTip:@"Academic or essay writing" forSegment:3];
     self.tones.accessibilityLabel = @"Tone";
     self.rewrite = [NSButton buttonWithTitle:@"Rephrase" target:self action:@selector(startRewrite:)];
     self.rewrite.hasDestructiveAction = NO;
@@ -265,7 +277,7 @@ static NSView *Spacer(void) {
     self.progress.displayedWhenStopped = NO;
     [self.progress.widthAnchor constraintEqualToConstant:18].active = YES;
     [self.progress.heightAnchor constraintEqualToConstant:18].active = YES;
-    NSStackView *actions = Row(@[Label(@"Tone", 13, NSFontWeightMedium), self.tones, Spacer(), self.progress, self.rewrite], 10);
+    NSStackView *actions = Row(@[self.tones, Spacer(), self.progress, self.rewrite], 10);
 
     NSTextField *resultsTitle = Label(@"Rewrites", 18, NSFontWeightSemibold);
     self.status = Label(@"", 12, NSFontWeightRegular);
@@ -349,11 +361,27 @@ static NSView *Spacer(void) {
     (void)notification;
     self.placeholder.hidden = self.editor.string.length > 0;
     self.rewrite.enabled = !self.inFlight && Trim(self.editor.string).length > 0;
+    [self resizeEditor];
+}
+
+- (void)resizeEditor {
+    NSLayoutManager *layout = self.editor.layoutManager;
+    NSTextContainer *container = self.editor.textContainer;
+    [layout ensureLayoutForTextContainer:container];
+    CGFloat textHeight = NSMaxY([layout usedRectForTextContainer:container]);
+    if (layout.extraLineFragmentTextContainer == container) {
+        textHeight = MAX(textHeight, NSMaxY(layout.extraLineFragmentRect));
+    }
+    CGFloat height = MIN(150, MAX(38, ceil(textHeight + 2 * self.editor.textContainerInset.height + 4)));
+    if (height != self.editorHeight.constant) {
+        self.editorHeight.constant = height;
+        [self.window.contentView layoutSubtreeIfNeeded];
+    }
 }
 
 - (void)changeTone:(id)sender {
     (void)sender;
-    [NSUserDefaults.standardUserDefaults setInteger:self.tones.indexOfSelectedItem forKey:TonePreference];
+    [NSUserDefaults.standardUserDefaults setInteger:self.tones.selectedSegment forKey:TonePreference];
 }
 
 - (void)startRewrite:(id)sender {
@@ -363,7 +391,7 @@ static NSView *Spacer(void) {
     if (!sentence.length) return;
     NSInteger provider = self.provider;
     NSInteger count = self.count;
-    NSData *body = RequestBody(provider, self.tones.indexOfSelectedItem, count, sentence);
+    NSData *body = RequestBody(provider, self.tones.selectedSegment, count, sentence);
     if (!body) {
         self.status.stringValue = @"Use plain text up to 16,000 UTF-8 bytes.";
         return;
@@ -401,7 +429,7 @@ static NSView *Spacer(void) {
         NSArray<NSString *> *values = nil;
         NSString *message;
         if (error || code < 200 || code >= 300) {
-            message = RequestError(code, error, ProviderName(provider));
+            message = RequestError(code, error, provider, data);
         } else {
             values = ReadRewrites(data, provider, (NSUInteger)count);
             message = values ? @"Click a rewrite to copy it." : @"The provider didn’t return the requested set of distinct rewrites. Try again.";
@@ -461,6 +489,8 @@ static NSView *Spacer(void) {
 
 - (void)windowDidResize:(NSNotification *)notification {
     (void)notification;
+    [self.window.contentView layoutSubtreeIfNeeded];
+    [self resizeEditor];
     [self resizeResultRows];
 }
 
@@ -636,6 +666,11 @@ int rephrase_native_check(void) {
                 return 2;
             }
         }
+        NSData *quota = [@"{\"error\":{\"code\":\"credit_balance_exhausted\"}}" dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *rate = [@"{\"error\":{\"code\":null,\"type\":\"rate_limit_exceeded\"}}" dataUsingEncoding:NSUTF8StringEncoding];
+        if (![RequestError(429, nil, 0, quota) containsString:@"credits are exhausted"] ||
+            ![RequestError(429, nil, 0, rate) containsString:@"temporarily rate-limited"] ||
+            ![RequestError(429, nil, 0, nil) containsString:@"HTTP 429"]) return 3;
     }
     printf("Both provider request and response fixtures passed.\n");
     return 0;

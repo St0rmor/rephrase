@@ -1,7 +1,22 @@
 # Rephrase
 
-Rephrase is a desktop app for rewriting a sentence with OpenAI or Claude on
-macOS and Windows.
+Rephrase is a desktop app for quickly rephrasing a sentence while you write.
+It gives you several alternatives to compare and lets you copy the one that fits
+with a single click. It runs on macOS and Windows.
+
+![Rephrase on macOS with the original sentence, tone buttons, and four rewrite alternatives](docs/rephrase-macos.png)
+
+## Features
+
+- **Multiple rewrites.** Choose how many alternatives to generate in Settings,
+  from 1 to 10. Click any result to copy it to the clipboard.
+- **Six tones.** Switch between Natural, Formal, Casual, Academic, Concise, and
+  Friendly using the buttons below the input.
+- **Expandable input.** The editor starts at one line and grows as your text wraps.
+- **OpenAI or Claude.** Choose a provider and use your own API key. Rephrase
+  remembers your provider, tone, and result count.
+
+## Quick start
 
 1. Open Rephrase and choose **Settings**.
 2. Select a provider, enter its API key, and choose how many rewrites to generate.
@@ -9,10 +24,9 @@ macOS and Windows.
    press **⌘ Return** on macOS or **Ctrl+Enter** on Windows.
 4. Click any rewrite to copy it.
 
-The app remembers your tone, provider, and variation count. It stores API keys in
-macOS Keychain or Windows Credential Manager. The chosen provider receives the
-original sentence when you click **Rephrase**. The app keeps the editor and
-results in memory and clears them when you quit.
+Rephrase stores API keys in macOS Keychain or Windows Credential Manager. The
+selected provider receives your text when you click **Rephrase**. The editor and
+results clear when you quit.
 
 ## Build on macOS
 

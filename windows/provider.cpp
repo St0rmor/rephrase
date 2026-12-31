@@ -13,6 +13,7 @@
 
 extern "C" char* rephrase_request(int provider, int tone, int count, const char* sentence);
 extern "C" void rephrase_free_request(char* request);
+extern "C" const char* rephrase_limit_message(int provider, int status, const char* code, const char* type);
 
 namespace {
 using winrt::Windows::Data::Json::JsonArray;
@@ -95,10 +96,31 @@ RewriteResponse TransportError(const Provider& provider) {
     return {{}, std::wstring(L"Couldn’t reach ") + provider.name + L". Check your connection and try again."};
 }
 
-RewriteResponse HttpError(const Provider& provider, DWORD status) {
+RewriteResponse HttpError(int index, DWORD status, const std::string& body = {}) {
+    const auto& provider = Providers[index];
     std::wstring name(provider.name);
     if (status == 401 || status == 403) return {{}, name + L" denied access. Check your API key and permissions in Settings."};
-    if (status == 402 || status == 429) return {{}, name + L" reported a billing or rate limit. Check your API account or try again shortly."};
+    if (status == 402 || status == 429) {
+        std::string code, type;
+        if (!body.empty()) {
+            try {
+                const Apartment apartment;
+                const auto detail = JsonObject::Parse(winrt::hstring(FromUtf8(body))).GetNamedObject(L"error");
+                const auto field = [&](const wchar_t* key) -> std::string {
+                    const auto value = detail.Lookup(key);
+                    using winrt::Windows::Data::Json::JsonValueType;
+                    return value.ValueType() == JsonValueType::String ? winrt::to_string(value.GetString()) : std::string{};
+                };
+                if (detail.HasKey(L"code")) code = field(L"code");
+                if (detail.HasKey(L"type")) type = field(L"type");
+            } catch (const winrt::hresult_error&) {
+                // Fall back to the status when there is no usable error object.
+            }
+        }
+        if (const char* message = rephrase_limit_message(index, static_cast<int>(status), code.c_str(), type.c_str())) {
+            return {{}, FromUtf8(message)};
+        }
+    }
     return {{}, name + L" returned an error (HTTP " + std::to_wstring(status) + L")."};
 }
 }
@@ -149,17 +171,24 @@ RewriteResponse FetchRewrites(int index, int count, const std::string& body, con
             WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
         return TransportError(provider);
     }
-    if (status < 200 || status >= 300) return HttpError(provider, status);
+    const bool readErrorDetail = index == 0 && status == 429;
+    if ((status < 200 || status >= 300) && !readErrorDetail) return HttpError(index, status);
 
     std::string response;
     for (;;) {
         char buffer[8192];
         DWORD received = 0;
-        if (!WinHttpReadData(request.get(), buffer, sizeof(buffer), &received)) return TransportError(provider);
+        if (!WinHttpReadData(request.get(), buffer, sizeof(buffer), &received)) {
+            return readErrorDetail ? HttpError(index, status) : TransportError(provider);
+        }
         if (!received) break;
-        if (response.size() + received > 1024 * 1024) return {{}, L"The provider returned an oversized response."};
+        if (response.size() + received > 1024 * 1024) {
+            if (readErrorDetail) return HttpError(index, status);
+            return {{}, L"The provider returned an oversized response."};
+        }
         response.append(buffer, received);
     }
+    if (readErrorDetail) return HttpError(index, status, response);
     try {
         const Apartment apartment;
         auto values = ParseRewrites(index, count, response);
@@ -223,6 +252,10 @@ int CheckWindowsProvider() {
         for (int provider = 0; provider < 2; ++provider) {
             if (ParseRewrites(provider, 2, samples[provider]) != expected ||
                 !ParseRewrites(provider, 3, samples[provider]).empty()) return 2;
+        }
+        if (HttpError(0, 429, R"({"error":{"code":"credit_balance_exhausted"}})").error.find(L"credits are exhausted") == std::wstring::npos ||
+            HttpError(0, 429, R"({"error":{"code":null,"type":"rate_limit_exceeded"}})").error.find(L"temporarily rate-limited") == std::wstring::npos) {
+            return 4;
         }
         return 0;
     } catch (const winrt::hresult_error&) {

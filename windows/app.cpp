@@ -19,18 +19,26 @@ constexpr wchar_t ClassName[] = L"TheWritingApp.Rephrase";
 constexpr wchar_t Preferences[] = L"Software\\TheWritingApp\\Rephrase";
 constexpr UINT_PTR RequestTimer = 1;
 constexpr UINT CopySelected = WM_APP + 1;
+constexpr int SingleLineEditorHeight = 34;
+constexpr int MaxEditorHeight = 150;
 
 enum ControlId {
-    Editor = 100, Tone, Rewrite, Settings, Results,
+    Editor = 100, Rewrite, Settings, Results,
     ProviderChoice, CountChoice, OpenAiKey, ClaudeKey, RemoveOpenAi, RemoveClaude,
+    FirstTone,
 };
 
+constexpr const wchar_t* ToneLabels[] = {L"Natural", L"Formal", L"Casual", L"Academic", L"Concise", L"Friendly"};
+constexpr int ToneCount = sizeof(ToneLabels) / sizeof(ToneLabels[0]);
+
 struct App {
-    HWND window{}, editor{}, tone{}, rewrite{}, settings{}, sourceLabel{}, toneLabel{};
+    HWND window{}, editor{}, rewrite{}, settings{}, sourceLabel{};
+    HWND toneButtons[ToneCount]{};
     HWND results{}, resultsLabel{}, status{};
     HFONT font{}, heading{};
     UINT dpi{};
-    int provider{}, count{};
+    int provider{}, count{}, tone{};
+    int editorHeight{SingleLineEditorHeight}, editorLineHeight{17};
     std::vector<std::wstring> rewrites;
     std::future<RewriteResponse> pending;
 
@@ -188,10 +196,9 @@ void StartRewrite(App& app) {
     if (app.pending.valid()) return;
     const auto sentence = Trim(ReadText(app.editor));
     if (sentence.empty()) return;
-    const int tone = static_cast<int>(SendMessageW(app.tone, CB_GETCURSEL, 0, 0));
     const int provider = app.provider;
     const int count = app.count;
-    std::string body = BuildRequest(provider, tone, count, sentence);
+    std::string body = BuildRequest(provider, app.tone, count, sentence);
     if (body.empty()) {
         SetStatus(app, L"Use plain text up to 16,000 UTF-8 bytes.");
         return;
@@ -365,6 +372,11 @@ void ShowSettings(App& app) {
     }
 }
 
+int MeasureEditorHeight(const App& app) {
+    const int lines = std::max(1, static_cast<int>(SendMessageW(app.editor, EM_GETLINECOUNT, 0, 0)));
+    return std::min(SingleLineEditorHeight + (lines - 1) * app.editorLineHeight, MaxEditorHeight);
+}
+
 void Layout(App& app) {
     RECT client{};
     GetClientRect(app.window, &client);
@@ -372,13 +384,20 @@ void Layout(App& app) {
     const int height = MulDiv(client.bottom, 96, app.dpi);
     Place(app, app.sourceLabel, 22, 20, width - 150, 28);
     Place(app, app.settings, width - 110, 20, 88, 28);
-    Place(app, app.editor, 22, 59, width - 44, 110);
-    Place(app, app.toneLabel, 22, 188, 50, 25);
-    Place(app, app.tone, 74, 183, 164, 200);
-    Place(app, app.rewrite, width - 126, 181, 104, 30);
-    Place(app, app.resultsLabel, 22, 229, width - 44, 26);
-    Place(app, app.status, 22, 263, width - 44, 39);
-    Place(app, app.results, 22, 305, width - 44, std::max(height - 327, 1));
+    Place(app, app.editor, 22, 59, width - 44, app.editorHeight);
+    const int editorHeight = MeasureEditorHeight(app);
+    if (app.editorHeight != editorHeight) {
+        app.editorHeight = editorHeight;
+        Place(app, app.editor, 22, 59, width - 44, editorHeight);
+    }
+    const int actionsTop = 71 + app.editorHeight;
+    for (int index = 0; index < ToneCount; ++index) {
+        Place(app, app.toneButtons[index], 22 + index * 65, actionsTop, 61, 30);
+    }
+    Place(app, app.rewrite, width - 126, actionsTop, 104, 30);
+    Place(app, app.resultsLabel, 22, actionsTop + 48, width - 44, 26);
+    Place(app, app.status, 22, actionsTop + 82, width - 44, 39);
+    Place(app, app.results, 22, actionsTop + 124, width - 44, std::max(height - actionsTop - 146, 1));
     SizeResults(app);
 }
 
@@ -393,14 +412,28 @@ void CreateControls(App& app) {
     auto create = [&](const wchar_t* kind, const wchar_t* title, DWORD style, int id = 0, DWORD extended = 0) {
         return Control(app.window, app.font, kind, title, style, id, extended);
     };
-    app.sourceLabel = Control(app.window, app.heading, L"STATIC", L"Original sentence", SS_LEFT);
-    app.editor = create(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL, Editor, WS_EX_CLIENTEDGE);
+    app.sourceLabel = Control(app.window, app.heading, L"STATIC", L"Original", SS_LEFT);
+    app.editor = create(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+        Editor, WS_EX_CLIENTEDGE);
     SendMessageW(app.editor, EM_SETLIMITTEXT, 16000, 0);
-    app.toneLabel = create(L"STATIC", L"Tone", SS_LEFT);
-    app.tone = create(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, Tone);
-    AddChoices(app.tone, {L"Natural", L"Formal / official", L"Casual", L"Academic / essay", L"Concise", L"Friendly"},
-        ReadPreference(L"Tone", 0, 0, 5));
-    app.rewrite = create(L"BUTTON", L"Rephrase", WS_TABSTOP | BS_PUSHBUTTON, Rewrite);
+    if (HDC dc = GetDC(app.editor)) {
+        const auto previous = app.font ? SelectObject(dc, app.font) : nullptr;
+        TEXTMETRICW textMetrics{};
+        if (GetTextMetricsW(dc, &textMetrics)) {
+            app.editorLineHeight = MulDiv(textMetrics.tmHeight, 96, app.dpi);
+        }
+        if (previous) SelectObject(dc, previous);
+        ReleaseDC(app.editor, dc);
+    }
+    app.tone = ReadPreference(L"Tone", 0, 0, ToneCount - 1);
+    for (int index = 0; index < ToneCount; ++index) {
+        DWORD style = BS_AUTORADIOBUTTON | BS_PUSHLIKE;
+        if (index == 0) style |= WS_GROUP;
+        if (index == app.tone) style |= WS_TABSTOP;
+        app.toneButtons[index] = create(L"BUTTON", ToneLabels[index], style, FirstTone + index);
+    }
+    CheckRadioButton(app.window, FirstTone, FirstTone + ToneCount - 1, FirstTone + app.tone);
+    app.rewrite = create(L"BUTTON", L"Rephrase", WS_GROUP | WS_TABSTOP | BS_PUSHBUTTON, Rewrite);
     app.settings = create(L"BUTTON", L"Settings…", WS_TABSTOP | BS_PUSHBUTTON, Settings);
     app.resultsLabel = Control(app.window, app.heading, L"STATIC", L"Rewrites", SS_LEFT);
     app.status = create(L"STATIC", L"", SS_LEFT);
@@ -425,7 +458,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w, LPARAM l) 
             Layout(*app);
             return 0;
         case WM_GETMINMAXINFO:
-            reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {app->px(460), app->px(460)};
+            reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {app->px(580), app->px(460)};
             return 0;
         case WM_SIZE:
             Layout(*app);
@@ -433,9 +466,16 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM w, LPARAM l) 
         case WM_COMMAND:
             if (LOWORD(w) == Rewrite && (HIWORD(w) == BN_CLICKED || HIWORD(w) == 1)) StartRewrite(*app);
             if (LOWORD(w) == Settings && HIWORD(w) == BN_CLICKED) ShowSettings(*app);
-            if (LOWORD(w) == Editor && HIWORD(w) == EN_CHANGE) UpdateRewriteButton(*app);
-            if (LOWORD(w) == Tone && HIWORD(w) == CBN_SELCHANGE) {
-                SavePreference(L"Tone", static_cast<int>(SendMessageW(app->tone, CB_GETCURSEL, 0, 0)));
+            if (LOWORD(w) == Editor && HIWORD(w) == EN_CHANGE) {
+                UpdateRewriteButton(*app);
+                if (MeasureEditorHeight(*app) != app->editorHeight) {
+                    Layout(*app);
+                    SendMessageW(app->editor, EM_SCROLLCARET, 0, 0);
+                }
+            }
+            if (LOWORD(w) >= FirstTone && LOWORD(w) < FirstTone + ToneCount && HIWORD(w) == BN_CLICKED) {
+                app->tone = LOWORD(w) - FirstTone;
+                SavePreference(L"Tone", app->tone);
             }
             return 0;
         case WM_TIMER:
