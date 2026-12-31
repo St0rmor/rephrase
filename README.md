@@ -2,7 +2,7 @@
 
 Rephrase is a desktop app for quickly rephrasing a sentence while you write.
 It gives you several alternatives to compare and lets you copy the one that fits
-with a single click. It runs on macOS and Windows.
+with a single click. It runs on macOS, Windows, and Linux.
 
 ![Rephrase on macOS with the original sentence, tone buttons, and four rewrite alternatives](docs/rephrase-macos.png)
 
@@ -21,12 +21,12 @@ with a single click. It runs on macOS and Windows.
 1. Open Rephrase and choose **Settings**.
 2. Select a provider, enter its API key, and choose how many rewrites to generate.
 3. Type or paste a sentence, select a tone, and click **Rephrase**. You can also
-   press **⌘ Return** on macOS or **Ctrl+Enter** on Windows.
+   press **⌘ Return** on macOS or **Ctrl+Enter** on Windows and Linux.
 4. Click any rewrite to copy it.
 
-Rephrase stores API keys in macOS Keychain or Windows Credential Manager. The
-selected provider receives your text when you click **Rephrase**. The editor and
-results clear when you quit.
+Rephrase stores API keys in macOS Keychain, Windows Credential Manager, or the
+Linux system keyring through Secret Service. The selected provider receives your
+text when you click **Rephrase**. The editor and results clear when you quit.
 
 ## Build on macOS
 
@@ -56,6 +56,24 @@ target\release\rephrase.exe
 The release executable opens directly to the app window. On systems without the
 Visual C++ runtime, install the Microsoft Visual C++ Redistributable for x64.
 The Windows workflow uploads `rephrase.exe` as an artifact after its checks pass.
+
+## Build on Linux
+
+Install Rust 1.87 or newer and the GTK 4, libsecret, libcurl, and cJSON development
+packages. On Ubuntu 24.04, run these commands from the project folder:
+
+```sh
+sudo apt install build-essential pkg-config libgtk-4-dev libsecret-1-dev libcurl4-openssl-dev libcjson-dev
+cargo build --offline --locked --release
+./target/release/rephrase
+```
+
+Run the app from a desktop session with an unlocked Secret Service keyring,
+such as GNOME Keyring or KWallet with Secret Service enabled. On Ubuntu, install
+`gnome-keyring` if your session lacks a keyring provider.
+
+The Linux workflow targets Ubuntu 24.04 on x64 and uploads the release executable
+in a `.tar.gz` archive. The executable uses the system libraries listed above.
 
 ## Run checks
 

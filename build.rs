@@ -4,7 +4,69 @@ fn main() {
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => build_macos(),
         Ok("windows") => build_windows(),
-        _ => panic!("Rephrase supports macOS and Windows"),
+        Ok("linux") => build_linux(),
+        _ => panic!("Rephrase supports macOS, Windows, and Linux"),
+    }
+}
+
+fn build_linux() {
+    for file in ["linux/app.c", "linux/provider.c", "linux/provider.h"] {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    for variable in [
+        "CC",
+        "AR",
+        "PKG_CONFIG",
+        "PKG_CONFIG_PATH",
+        "PKG_CONFIG_LIBDIR",
+        "PKG_CONFIG_SYSROOT_DIR",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let packages = ["gtk4", "libsecret-1", "libcurl", "libcjson"];
+    let pkg_config = |option: &str| {
+        let flags = Command::new(env::var_os("PKG_CONFIG").unwrap_or_else(|| "pkg-config".into()))
+            .arg(option)
+            .args(packages)
+            .output()
+            .expect("Install pkg-config to build Rephrase on Linux");
+        assert!(
+            flags.status.success(),
+            "Install the GTK 4, libsecret, libcurl and cJSON development packages: {}",
+            String::from_utf8_lossy(&flags.stderr)
+        );
+        String::from_utf8(flags.stdout).expect("pkg-config flags must be UTF-8")
+    };
+    let cflags = pkg_config("--cflags");
+    let mut archive = Command::new(env::var_os("AR").unwrap_or_else(|| "ar".into()));
+    archive.arg("crs").arg(output.join("librephrase_linux.a"));
+    for source in ["app", "provider"] {
+        let object = output.join(format!("{source}.o"));
+        let compiled = Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(cflags.split_whitespace())
+            .args(["-std=c11", "-O2", "-Wall", "-Wextra", "-c", "-o"])
+            .arg(&object)
+            .arg(format!("linux/{source}.c"))
+            .status()
+            .expect("Run the Linux C compiler");
+        assert!(compiled.success(), "Compile the Linux layer");
+        archive.arg(object);
+    }
+    assert!(
+        archive.status().expect("Run the Linux archiver").success(),
+        "Archive the Linux layer"
+    );
+    println!("cargo:rustc-link-search=native={}", output.display());
+    println!("cargo:rustc-link-lib=static=rephrase_linux");
+    for flag in pkg_config("--libs").split_whitespace() {
+        if let Some(path) = flag.strip_prefix("-L") {
+            println!("cargo:rustc-link-search=native={path}");
+        } else if let Some(library) = flag.strip_prefix("-l") {
+            println!("cargo:rustc-link-lib={library}");
+        } else {
+            println!("cargo:rustc-link-arg={flag}");
+        }
     }
 }
 

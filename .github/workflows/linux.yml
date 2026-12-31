@@ -1,0 +1,38 @@
+name: Linux build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libsecret-1-dev libcurl4-openssl-dev libcjson-dev xvfb xauth dbus-daemon
+
+      - name: Build and check Rephrase
+        run: |
+          cargo test --offline --locked
+          cargo run --offline --locked --release -- --check-native
+          status=0
+          dbus-run-session -- xvfb-run -a timeout 5s target/release/rephrase || status=$?
+          if [ "$status" -ne 124 ]; then
+            echo "The GTK window did not stay open (status $status)." >&2
+            exit 1
+          fi
+          tar -czf target/rephrase-linux-x64.tar.gz -C target/release rephrase
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Rephrase-Linux-x64
+          path: target/rephrase-linux-x64.tar.gz
+          if-no-files-found: error
